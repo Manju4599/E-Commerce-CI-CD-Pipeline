@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 
 from src.silver_recovery import recover_pending_silver_batches
-
+from src.silver_recovery import SilverManifestMissingError
 
 def make_pending_batches():
     return [
@@ -744,3 +744,31 @@ def test_recovery_repairs_persistent_ledger_after_manifest_commit(
     assert state["batches"][0]["silver_status"] == "completed"
 
     mock_restore.assert_called_once()
+
+
+def test_missing_manifest_preserves_existing_local_silver(tmp_path, monkeypatch):
+    from src.silver_recovery import restore_committed_silver
+
+    processed_dir = tmp_path / "processed"
+    processed_dir.mkdir()
+
+    local_file = processed_dir / "orders_clean.csv"
+    original_content = "order_id,customer_id\n101,1\n"
+    local_file.write_text(original_content, encoding="utf-8")
+
+    monkeypatch.setattr(
+        "src.silver_recovery.read_silver_manifest",
+        lambda manifest_key: None,
+    )
+
+    with pytest.raises(
+        SilverManifestMissingError,
+        match="manifest",
+    ):
+        restore_committed_silver(
+            processed_dir=processed_dir,
+            manifest_key="test/silver/manifest.json",
+        )
+
+    assert local_file.exists()
+    assert local_file.read_text(encoding="utf-8") == original_content

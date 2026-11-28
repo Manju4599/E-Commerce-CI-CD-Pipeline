@@ -36,6 +36,9 @@ from src.batch_reconciliation import reconcile_batch_state
 
 logger = logging.getLogger(__name__)
 
+class SilverManifestMissingError(Exception):
+    """Raised when local Silver data exists but its commit manifest is missing."""
+
 
 def recover_pending_silver_batches(
     state_file=None,
@@ -261,7 +264,11 @@ def restore_committed_silver(
     if manifest is None:
 
         if local_file.exists():
-            local_file.unlink()
+            raise SilverManifestMissingError(
+                "Local Silver data exists, but the committed Silver "
+                "manifest is missing. Preserving the local file and "
+                "stopping recovery to prevent data loss."
+            )
 
         logger.info("No committed Silver version found.")
         return False
