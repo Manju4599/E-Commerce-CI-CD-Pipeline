@@ -134,3 +134,65 @@ def test_read_manifest_propagates_unexpected_s3_error():
         with pytest.raises(ClientError):
             read_silver_manifest()
 
+
+import pytest
+from botocore.exceptions import ClientError
+
+from src.silver_manifest import read_silver_manifest
+
+
+def make_client_error(code, status):
+    return ClientError(
+        {
+            "Error": {
+                "Code": code,
+                "Message": "Simulated S3 error",
+            },
+            "ResponseMetadata": {
+                "HTTPStatusCode": status,
+            },
+        },
+        "GetObject",
+    )
+
+
+@pytest.mark.parametrize(
+    "code,status",
+    [
+        ("NoSuchKey", 404),
+        ("404", 404),
+        ("NotFound", 404),
+    ],
+)
+def test_missing_manifest_returns_none(monkeypatch, code, status):
+    def fake_get_object(**kwargs):
+        raise make_client_error(code, status)
+
+    monkeypatch.setattr(
+        "src.silver_manifest.s3.get_object",
+        fake_get_object,
+    )
+
+    assert read_silver_manifest("test/manifest.json") is None
+
+
+@pytest.mark.parametrize(
+    "code,status",
+    [
+        ("AccessDenied", 403),
+        ("InternalError", 500),
+        ("SlowDown", 503),
+        ("NoSuchBucket", 404),
+    ],
+)
+def test_unexpected_s3_errors_propagate(monkeypatch, code, status):
+    def fake_get_object(**kwargs):
+        raise make_client_error(code, status)
+
+    monkeypatch.setattr(
+        "src.silver_manifest.s3.get_object",
+        fake_get_object,
+    )
+
+    with pytest.raises(ClientError):
+        read_silver_manifest("test/manifest.json")
