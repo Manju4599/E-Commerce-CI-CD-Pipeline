@@ -196,3 +196,90 @@ def test_unexpected_s3_errors_propagate(monkeypatch, code, status):
 
     with pytest.raises(ClientError):
         read_silver_manifest("test/manifest.json")
+
+
+def test_read_manifest_rejects_invalid_json():
+    response = {
+        "Body": type(
+            "MockBody",
+            (),
+            {"read": lambda self: b"{invalid json"},
+        )()
+    }
+
+    with patch(
+        "src.silver_manifest.s3.get_object",
+        return_value=response,
+    ):
+        with pytest.raises(ValueError):
+            read_silver_manifest()
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("silver_version", "latest"),
+        ("silver_version", True),
+        ("silver_version", 0),
+        ("file", ""),
+        ("file", None),
+        ("sha256", "invalid"),
+        ("last_processed_order_id", True),
+        ("last_processed_order_id", -1),
+        ("committed_batches", "orders_109_109"),
+        ("committed_batches", [None]),
+    ],
+)
+
+def test_read_manifest_rejects_invalid_fields(
+    sample_manifest, field, value
+):
+    invalid_manifest = sample_manifest.copy()
+    invalid_manifest[field] = value
+
+    response = {
+        "Body": type(
+            "MockBody",
+            (),
+            {
+                "read": lambda self: json.dumps(
+                    invalid_manifest
+                ).encode("utf-8")
+            },
+        )()
+    }
+
+    with patch(
+        "src.silver_manifest.s3.get_object",
+        return_value=response,
+    ):
+        with pytest.raises(ValueError):
+            read_silver_manifest()
+
+
+def test_read_manifest_rejects_incomplete_parquet_metadata(
+    sample_manifest,
+):
+    sample_manifest["parquet_file"] = (
+        "silver/orders/orders_v001.parquet"
+    )
+
+    response = {
+        "Body": type(
+            "MockBody",
+            (),
+            {
+                "read": lambda self: json.dumps(
+                    sample_manifest
+                ).encode("utf-8")
+            },
+        )()
+    }
+
+    with patch(
+        "src.silver_manifest.s3.get_object",
+        return_value=response,
+    ):
+        with pytest.raises(ValueError):
+            read_silver_manifest()
+
