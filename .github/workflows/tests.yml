@@ -8,6 +8,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -21,14 +24,27 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          python -m pip install -r requirements-dev.txt
 
       - name: Run unit tests
-        run: python -m pytest -v
+        run: |
+          python -m pytest -v --junitxml=test-results.xml
+
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-results
+          path: test-results.xml
+          if-no-files-found: ignore
+          retention-days: 7
 
     env:
       DB_USER: ci_user
@@ -36,4 +52,4 @@ jobs:
       DB_HOST: localhost
       DB_PORT: 3306
       DB_NAME: ci_database
-      WAREHOUSE_DB_NAME: ci_warehouse 
+      WAREHOUSE_DB_NAME: ci_warehouse
