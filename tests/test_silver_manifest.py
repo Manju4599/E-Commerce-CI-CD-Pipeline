@@ -8,6 +8,7 @@ from botocore.exceptions import ClientError
 from src.silver_manifest import (
     read_silver_manifest,
     write_silver_manifest,
+    read_silver_manifest_with_etag,
     MANIFEST_KEY,
     BUCKET_NAME,
 )
@@ -38,7 +39,8 @@ def test_read_existing_manifest(sample_manifest):
                     sample_manifest
                 ).encode("utf-8")
             },
-        )()
+        )(),
+        "ETag": '"test-etag-123"',
     }
 
     with patch(
@@ -48,9 +50,14 @@ def test_read_existing_manifest(sample_manifest):
 
         result = read_silver_manifest()
 
-    assert result == sample_manifest
+        manifest, etag = read_silver_manifest_with_etag()
 
-    mock_get.assert_called_once_with(
+    assert result == sample_manifest
+    assert manifest == sample_manifest
+    assert etag == '"test-etag-123"'
+
+    assert mock_get.call_count == 2
+    mock_get.assert_any_call(
         Bucket=BUCKET_NAME,
         Key=MANIFEST_KEY,
     )
@@ -84,7 +91,10 @@ def test_write_manifest(sample_manifest):
         "src.silver_manifest.s3.put_object"
     ) as mock_put:
 
-        write_silver_manifest(sample_manifest)
+        write_silver_manifest(
+            sample_manifest,
+            create_only = True
+                              )
 
     mock_put.assert_called_once()
 

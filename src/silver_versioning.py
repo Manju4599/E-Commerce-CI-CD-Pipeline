@@ -19,8 +19,8 @@ from src.parquet_storage import write_parquet_atomically
 from src.silver_manifest import (
     read_silver_manifest,
     write_silver_manifest,
+    read_silver_manifest_with_etag,
 )
-
 
 logger = logging.getLogger(__name__)
 
@@ -192,6 +192,18 @@ def _ensure_immutable_artifact(
     upload_function(file_path, s3_key)
 
 
+def _is_manifest_precondition_failure(error):
+    if not isinstance(error, ClientError):
+        return False
+
+    error_code = error.response.get("Error", {}).get("Code")
+
+    return error_code in (
+        "PreconditionFailed",
+        "412",
+    )
+
+
 def publish_versioned_silver(
     file_path,
     processed_batches,
@@ -199,11 +211,13 @@ def publish_versioned_silver(
     silver_prefix="silver/orders",
 ):
     """
-    Publish an immutable CSV and Parquet Silver version.
+    Publish immutable CSV and Parquet Silver artifacts.
 
-    The manifest is updated only after both uploaded artifacts
-    have passed byte-level checksum verification.
+    The manifest is committed using optimistic concurrency control.
+    A stale publisher must re-read the manifest before retrying.
     """
+
+    MAX_COMMIT_ATTEMPTS = 5
 
     file_path = Path(file_path)
 
@@ -215,37 +229,13 @@ def publish_versioned_silver(
     if not processed_batches:
         raise ValueError("No processed batches supplied.")
 
+    requested_batch_ids = {
+        batch["batch_id"] for batch in processed_batches
+    }
+
     csv_hash = calculate_sha256(file_path)
 
-    if manifest_key == "silver/orders/manifest.json":
-        current_manifest = read_silver_manifest()
-    else:
-        current_manifest = read_silver_manifest(manifest_key)
-
-    if current_manifest is None:
-        version = 1
-        committed_batches = []
-        last_processed_id = 0
-    else:
-        version = current_manifest["silver_version"] + 1
-        committed_batches = list(
-            current_manifest["committed_batches"]
-        )
-        last_processed_id = current_manifest[
-            "last_processed_order_id"
-        ]
-
-    version_prefix = (
-        f"{silver_prefix.rstrip('/')}/"
-        f"orders_v{version:03d}"
-    )
-
-    csv_key = f"{version_prefix}.csv"
-    parquet_key = f"{version_prefix}.parquet"
-
-    # Generate Parquet from the canonical consolidated CSV.
-    # TemporaryDirectory cleans up the local Parquet file on success
-    # and on every failure path.
+    # Generate Parquet once. It is independent of the manifest version.
     with tempfile.TemporaryDirectory(
         prefix="silver_parquet_"
     ) as temporary_directory:
@@ -263,67 +253,160 @@ def publish_versioned_silver(
 
         parquet_hash = calculate_sha256(parquet_path)
 
-        # Publish or reuse CSV.
-        _ensure_immutable_artifact(
-            file_path=file_path,
-            s3_key=csv_key,
-            local_hash=csv_hash,
-            upload_function=upload_csv,
-        )
+        for attempt in range(1, MAX_COMMIT_ATTEMPTS + 1):
 
-        # Publish or reuse Parquet.
-        _ensure_immutable_artifact(
-            file_path=parquet_path,
-            s3_key=parquet_key,
-            local_hash=parquet_hash,
-            upload_function=lambda path, key: upload_artifact(
-                path,
-                key,
-                PARQUET_CONTENT_TYPE,
-            ),
-        )
-
-        for batch in processed_batches:
-            batch_id = batch["batch_id"]
-
-            if batch_id not in committed_batches:
-                committed_batches.append(batch_id)
-
-            last_processed_id = max(
-                last_processed_id,
-                batch["last_id"],
+            # Read manifest and its ETag as one consistent snapshot.
+            current_manifest, current_etag = (
+                read_silver_manifest_with_etag(manifest_key)
             )
 
-        new_manifest = {
-            "silver_version": version,
-            "file": csv_key,
-            "sha256": csv_hash,
-            "parquet_file": parquet_key,
-            "parquet_sha256": parquet_hash,
-            "last_processed_order_id": last_processed_id,
-            "committed_batches": committed_batches,
-        }
+            # Idempotency: another publisher may already have
+            # committed all the batches we were asked to publish.
+            if current_manifest is not None:
+                existing_batches = set(
+                    current_manifest["committed_batches"]
+                )
 
-        # This verifies the actual bytes of both S3 objects.
-        if not verify_silver_artifact(new_manifest):
-            raise RuntimeError(
-                "Silver artifact verification failed "
-                f"for version {version}"
+                if requested_batch_ids.issubset(existing_batches):
+                    logger.info(
+                        "All requested batches are already committed "
+                        "in Silver version %d.",
+                        current_manifest["silver_version"],
+                    )
+                    return current_manifest
+
+                version = current_manifest["silver_version"] + 1
+
+                committed_batches = list(
+                    current_manifest["committed_batches"]
+                )
+
+                last_processed_id = current_manifest[
+                    "last_processed_order_id"
+                ]
+
+            else:
+                version = 1
+                committed_batches = []
+                last_processed_id = 0
+
+            version_prefix = (
+                f"{silver_prefix.rstrip('/')}/"
+                f"orders_v{version:03d}"
             )
 
-        # Manifest update is the publication commit point.
-        if manifest_key == "silver/orders/manifest.json":
-            write_silver_manifest(new_manifest)
-        else:
-            write_silver_manifest(
-                new_manifest,
-                manifest_key,
+            csv_key = f"{version_prefix}.csv"
+            parquet_key = f"{version_prefix}.parquet"
+
+            # Publish or reuse immutable CSV.
+            _ensure_immutable_artifact(
+                file_path=file_path,
+                s3_key=csv_key,
+                local_hash=csv_hash,
+                upload_function=upload_csv,
             )
 
-    logger.info(
-        "Silver version %d committed successfully "
-        "with CSV and Parquet artifacts.",
-        version,
+            # Publish or reuse immutable Parquet.
+            _ensure_immutable_artifact(
+                file_path=parquet_path,
+                s3_key=parquet_key,
+                local_hash=parquet_hash,
+                upload_function=lambda path, key: upload_artifact(
+                    path,
+                    key,
+                    PARQUET_CONTENT_TYPE,
+                ),
+            )
+
+            for batch in processed_batches:
+                batch_id = batch["batch_id"]
+
+                if batch_id not in committed_batches:
+                    committed_batches.append(batch_id)
+
+                last_processed_id = max(
+                    last_processed_id,
+                    batch["last_id"],
+                )
+
+            new_manifest = {
+                "silver_version": version,
+                "file": csv_key,
+                "sha256": csv_hash,
+                "parquet_file": parquet_key,
+                "parquet_sha256": parquet_hash,
+                "last_processed_order_id": last_processed_id,
+                "committed_batches": committed_batches,
+            }
+
+            # Verify actual S3 bytes before attempting the commit.
+            if not verify_silver_artifact(new_manifest):
+                raise RuntimeError(
+                    "Silver artifact verification failed "
+                    f"for version {version}"
+                )
+
+            try:
+                # Initial creation and subsequent updates use
+                # different S3 conditional-write requirements.
+                if current_etag is None:
+                    write_silver_manifest(
+                        new_manifest,
+                        manifest_key=manifest_key,
+                        create_only=True,
+                    )
+                else:
+                    write_silver_manifest(
+                        new_manifest,
+                        manifest_key=manifest_key,
+                        expected_etag=current_etag,
+                    )
+
+            except Exception as write_error:
+
+                # A 412 means someone changed the manifest after
+                # our read. Re-read and rebuild on the next attempt.
+                if _is_manifest_precondition_failure(write_error):
+                    logger.warning(
+                        "Manifest concurrency conflict on attempt %d/%d. "
+                        "Re-reading latest manifest.",
+                        attempt,
+                        MAX_COMMIT_ATTEMPTS,
+                    )
+                    continue
+
+                # A non-412 failure might be ambiguous: the write
+                # could have succeeded even though its response failed.
+                try:
+                    latest_manifest, _ = (
+                        read_silver_manifest_with_etag(manifest_key)
+                    )
+                except Exception:
+                    raise write_error
+
+                if latest_manifest is not None:
+                    latest_batches = set(
+                        latest_manifest["committed_batches"]
+                    )
+
+                    if requested_batch_ids.issubset(latest_batches):
+                        logger.info(
+                            "Manifest write outcome recovered: "
+                            "requested batches are already committed."
+                        )
+                        return latest_manifest
+
+                raise write_error
+
+            logger.info(
+                "Silver version %d committed successfully "
+                "with CSV and Parquet artifacts.",
+                version,
+            )
+
+            return new_manifest
+
+    raise RuntimeError(
+        "Could not commit Silver manifest after "
+        f"{MAX_COMMIT_ATTEMPTS} concurrency attempts."
     )
-
-    return new_manifest

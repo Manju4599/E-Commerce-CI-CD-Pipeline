@@ -18,5 +18,5 @@ def main():
     )
     print("V4 recovery completed.")
 
-if "__name__" == "__main__":
+if __name__ == "__main__":
     main()

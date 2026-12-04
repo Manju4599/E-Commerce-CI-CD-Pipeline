@@ -108,9 +108,12 @@ def validate_silver_manifest(manifest):
 
     return manifest
 
-def read_silver_manifest(
+
+def read_silver_manifest_with_etag(
     manifest_key: str = MANIFEST_KEY,
 ):
+    """Read and validate the manifest, returning its ETag."""
+
     try:
         response = s3.get_object(
             Bucket=BUCKET_NAME,
@@ -123,7 +126,7 @@ def read_silver_manifest(
         ).get("Code")
 
         if error_code in ("NoSuchKey", "404", "NotFound"):
-            return None
+            return None, None
 
         raise
 
@@ -133,21 +136,63 @@ def read_silver_manifest(
         manifest_content.decode("utf-8")
     )
 
-    return validate_silver_manifest(manifest)
+    validate_silver_manifest(manifest)
+
+    etag = response.get("ETag")
+
+    if not etag:
+        raise RuntimeError(
+            "S3 did not return an ETag for the Silver manifest"
+        )
+
+    return manifest, etag
+
+
+def read_silver_manifest(
+    manifest_key: str = MANIFEST_KEY,
+):
+    """Backward-compatible manifest reader."""
+
+    manifest, _ = read_silver_manifest_with_etag(
+        manifest_key
+    )
+
+    return manifest
 
 
 def write_silver_manifest(
     manifest,
     manifest_key: str = MANIFEST_KEY,
+    expected_etag=None,
+    create_only=False,
 ):
+    """Write a manifest using an optimistic concurrency condition."""
+
     validate_silver_manifest(manifest)
 
-    s3.put_object(
-        Bucket=BUCKET_NAME,
-        Key=manifest_key,
-        Body=json.dumps(
+    if expected_etag is not None and create_only:
+        raise ValueError(
+            "Cannot use expected_etag and create_only together"
+        )
+
+    if expected_etag is None and not create_only:
+        raise ValueError(
+            "Manifest writes require an ETag or create_only=True"
+        )
+
+    put_args = {
+        "Bucket": BUCKET_NAME,
+        "Key": manifest_key,
+        "Body": json.dumps(
             manifest,
             indent=4,
         ).encode("utf-8"),
-        ContentType="application/json",
-    )
+        "ContentType": "application/json",
+    }
+
+    if create_only:
+        put_args["IfNoneMatch"] = "*"
+    else:
+        put_args["IfMatch"] = expected_etag
+
+    return s3.put_object(**put_args)

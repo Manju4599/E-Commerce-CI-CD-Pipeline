@@ -44,8 +44,8 @@ def test_first_silver_publication_creates_v001(tmp_path):
             return_value=checksum,
         ),
         patch(
-            "src.silver_versioning.read_silver_manifest",
-            return_value=None,
+            "src.silver_versioning.read_silver_manifest_with_etag",
+            return_value=(None,None)
         ),
         patch(
             "src.silver_versioning.s3.head_object",
@@ -88,7 +88,11 @@ def test_first_silver_publication_creates_v001(tmp_path):
     )
 
     mock_verify.assert_called_once_with(result)
-    mock_write.assert_called_once_with(result)
+    mock_write.assert_called_once_with(
+        result,
+        manifest_key="silver/orders/manifest.json",
+        create_only=True,
+    )
 
 
 def test_second_publication_creates_v002(tmp_path):
@@ -110,8 +114,8 @@ def test_second_publication_creates_v002(tmp_path):
             return_value="b" * 64,
         ),
         patch(
-            "src.silver_versioning.read_silver_manifest",
-            return_value=current_manifest,
+            "src.silver_versioning.read_silver_manifest_with_etag",
+            return_value=(current_manifest, '"test-etag-v1"'),
         ),
         patch(
             "src.silver_versioning.s3.head_object",
@@ -155,7 +159,11 @@ def test_second_publication_creates_v002(tmp_path):
     assert len(result["parquet_sha256"]) == 64
     mock_parquet_upload.assert_called_once()
 
-    mock_write.assert_called_once_with(result)
+    mock_write.assert_called_once_with(
+        result,
+        manifest_key="silver/orders/manifest.json",
+        expected_etag='"test-etag-v1"',
+    )
 
 
 def test_existing_identical_orphaned_version_is_reused(tmp_path):
@@ -179,8 +187,8 @@ def test_existing_identical_orphaned_version_is_reused(tmp_path):
             return_value=checksum,
         ),
         patch(
-            "src.silver_versioning.read_silver_manifest",
-            return_value=current_manifest,
+            "src.silver_versioning.read_silver_manifest_with_etag",
+            return_value=(current_manifest, '"test-etag-v1"'),
         ),
         patch(
             "src.silver_versioning.s3.head_object",
@@ -213,7 +221,11 @@ def test_existing_identical_orphaned_version_is_reused(tmp_path):
     mock_upload.assert_not_called()
     mock_parquet_upload.assert_not_called()
     mock_verify.assert_called_once_with(result)
-    mock_write.assert_called_once_with(result)
+    mock_write.assert_called_once_with(
+        result,
+        manifest_key="silver/orders/manifest.json",
+        expected_etag='"test-etag-v1"',
+    )
     
 
 def test_existing_version_with_different_content_is_rejected(tmp_path):
@@ -236,7 +248,7 @@ def test_existing_version_with_different_content_is_rejected(tmp_path):
         ),
         patch(
             "src.silver_versioning.read_silver_manifest",
-            return_value=current_manifest,
+            return_value=(current_manifest, '"test-etag-v1"'),
         ),
         patch(
             "src.silver_versioning.s3.head_object",
@@ -280,8 +292,8 @@ def test_checksum_verification_failure_prevents_manifest_update(tmp_path):
             return_value="a" * 64,
         ),
         patch(
-            "src.silver_versioning.read_silver_manifest",
-            return_value=None,
+            "src.silver_versioning.read_silver_manifest_with_etag",
+            return_value=(None,None)
         ),
         patch(
             "src.silver_versioning.s3.head_object",
@@ -327,8 +339,8 @@ def test_csv_upload_failure_stops_silver_publication(tmp_path):
             return_value="a" * 64,
         ),
         patch(
-            "src.silver_versioning.read_silver_manifest",
-            return_value=None,
+            "src.silver_versioning.read_silver_manifest_with_etag",
+            return_value=(None,None)
         ),
         patch(
             "src.silver_versioning.s3.head_object",
@@ -401,7 +413,7 @@ def test_parquet_upload_failure_retries_without_reuploading_csv(tmp_path):
 
         return parquet_checksum
 
-    def fake_write_manifest(manifest):
+    def fake_write_manifest(manifest, **kwargs):
         manifest_calls.append(manifest)
 
     with (
@@ -410,8 +422,8 @@ def test_parquet_upload_failure_retries_without_reuploading_csv(tmp_path):
             side_effect=[checksum, parquet_checksum] * 2,
         ),
         patch(
-            "src.silver_versioning.read_silver_manifest",
-            return_value=current_manifest,
+            "src.silver_versioning.read_silver_manifest_with_etag",
+            return_value=(current_manifest, '"test-etag-v1"'),
         ),
         patch(
             "src.silver_versioning.s3.head_object",
@@ -533,13 +545,13 @@ def test_parquet_timeout_after_storage_reuses_existing_object(tmp_path):
                 "Upload timed out after object storage"
             )
 
-    def fake_write_manifest(manifest):
+    def fake_write_manifest(manifest,**kwargs):
         manifest_calls.append(manifest)
 
     with (
         patch(
-            "src.silver_versioning.read_silver_manifest",
-            return_value=current_manifest,
+            "src.silver_versioning.read_silver_manifest_with_etag",
+            return_value=(current_manifest, '"test-etag-v1"'),
         ),
         patch(
             "src.silver_versioning.s3.head_object",
@@ -615,8 +627,8 @@ def test_manifest_write_failure_is_propagated(tmp_path):
             return_value="a" * 64,
         ),
         patch(
-            "src.silver_versioning.read_silver_manifest",
-            return_value=None,
+            "src.silver_versioning.read_silver_manifest_with_etag",
+            return_value=(None,None)
         ),
         patch(
             "src.silver_versioning.s3.head_object",
@@ -679,7 +691,7 @@ def test_retry_reuses_orphaned_version_after_manifest_failure(tmp_path):
     def fake_upload(file_path, s3_key):
         upload_calls.append(s3_key)
 
-    def fake_write_manifest(manifest):
+    def fake_write_manifest(manifest,**kwargs):
         manifest_calls.append(manifest)
 
         if len(manifest_calls) == 1:
@@ -696,8 +708,8 @@ def test_retry_reuses_orphaned_version_after_manifest_failure(tmp_path):
             return_value=checksum,
         ),
         patch(
-            "src.silver_versioning.read_silver_manifest",
-            return_value=current_manifest,
+            "src.silver_versioning.read_silver_manifest_with_etag",
+            return_value=(current_manifest, '"test-etag-v1"'),
         ),
         patch(
             "src.silver_versioning.s3.head_object",
