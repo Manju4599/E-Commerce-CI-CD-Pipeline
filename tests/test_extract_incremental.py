@@ -36,7 +36,6 @@ def test_incremental_extraction_saves_new_orders(tmp_path):
     )
 
     assert output_file.exists()
-
     saved_df = pd.read_csv(output_file)
     assert saved_df["order_id"].tolist() == [104, 105, 106]
 
