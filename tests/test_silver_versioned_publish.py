@@ -247,7 +247,7 @@ def test_existing_version_with_different_content_is_rejected(tmp_path):
             return_value="a" * 64,
         ),
         patch(
-            "src.silver_versioning.read_silver_manifest",
+            "src.silver_versioning.read_silver_manifest_with_etag",
             return_value=(current_manifest, '"test-etag-v1"'),
         ),
         patch(
