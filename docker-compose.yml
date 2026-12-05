@@ -18,3 +18,4 @@ services:
     security_opt:
       - no-new-privileges:true
     restart: "no"
+    stop_grace_period: 30s
