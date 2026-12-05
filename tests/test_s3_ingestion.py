@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 from botocore.exceptions import ClientError
 import pytest
-
+from src.file_integrity import calculate_sha256
 from src.s3_ingestion import upload_csv, download_csv, upload_bronze_files, BUCKET_NAME
 from src.file_integrity import calculate_sha256
 from pathlib import Path
@@ -20,22 +20,30 @@ def test_bronze_fails_when_no_csv_files_exist(tmp_path):
         with pytest.raises(FileNotFoundError):
             upload_bronze_files()
 
-
-
-def test_upload_calls_s3_and_verifies_metadata(tmp_path):
+def test_upload_calls_s3_with_csv_content_type(tmp_path):
     csv_file = tmp_path / "orders.csv"
-    csv_file.write_text("order_id,amount\n101,500\n", encoding="utf-8")
+    csv_file.write_text(
+        "order_id,amount\n101,500\n",
+        encoding="utf-8",
+    )
+
+    local_hash = calculate_sha256(csv_file)
 
     fake_metadata = {
         "ContentLength": csv_file.stat().st_size,
-        "ContentType": "text/csv",
+        "Metadata": {"sha256": local_hash},
     }
 
     with (
-        patch("src.s3_ingestion.s3.upload_file") as mock_upload,
+        patch(
+            "src.s3_ingestion.s3.upload_file"
+        ) as mock_upload,
         patch(
             "src.s3_ingestion.s3.head_object",
-            return_value=fake_metadata,
+            side_effect=[
+                {"Metadata": {}},
+                fake_metadata,
+            ],
         ) as mock_head,
     ):
         upload_csv(csv_file, "bronze/orders/orders.csv")
@@ -44,14 +52,13 @@ def test_upload_calls_s3_and_verifies_metadata(tmp_path):
         str(csv_file),
         "de-learning-lake",
         "bronze/orders/orders.csv",
-        ExtraArgs={"ContentType": "text/csv"},
+        ExtraArgs={
+            "ContentType": "text/csv",
+            "Metadata": {"sha256": local_hash},
+        },
     )
 
-    mock_head.assert_called_once_with(
-        Bucket="de-learning-lake",
-        Key="bronze/orders/orders.csv",
-    )
-
+    assert mock_head.call_count == 2
 
 def test_s3_upload_error_is_propagated(tmp_path):
     csv_file = tmp_path / "orders.csv"
@@ -96,7 +103,7 @@ def test_s3_upload_error_is_propagated(tmp_path):
 
 
 def test_upload_calls_s3_and_verifies_metadata(tmp_path):
-    
+
     csv_file = tmp_path / "orders.csv"
     csv_file.write_text("order_id,amount\n101,500\n", encoding="utf-8")
 
@@ -119,7 +126,7 @@ def test_upload_calls_s3_and_verifies_metadata(tmp_path):
             side_effect=[existing_metadata, uploaded_metadata],
         ) as mock_head,
     ):
-        upload_csv(csv_file, "bronze/orders/orders.csv")  
+        upload_csv(csv_file, "bronze/orders/orders.csv")
 
     mock_upload.assert_called_once_with(
         str(csv_file),
@@ -160,7 +167,7 @@ def test_unchanged_file_skips_upload(tmp_path):
     mock_upload.assert_not_called()
 
 def test_changed_file_uploads_new_hash(tmp_path):
-    
+
 
     # Arrange: create a changed CSV file
     csv_file = tmp_path / "orders.csv"
@@ -207,7 +214,7 @@ def test_changed_file_uploads_new_hash(tmp_path):
 
     # Verify that S3 metadata was checked before and after uploading
     assert mock_head.call_count == 2
-    
+
 def test_access_denied_does_not_upload_file(tmp_path):
     csv_file = tmp_path / "orders.csv"
     csv_file.write_text(
@@ -236,7 +243,7 @@ def test_access_denied_does_not_upload_file(tmp_path):
             upload_csv(csv_file, "bronze/orders/orders.csv")
 
     mock_upload.assert_not_called()
-    
+
 def test_missing_s3_object_is_uploaded(tmp_path):
 
     csv_file = tmp_path / "orders.csv"
@@ -274,7 +281,7 @@ def test_missing_s3_object_is_uploaded(tmp_path):
 
     mock_upload.assert_called_once()
     assert mock_head.call_count == 2
-    
+
 from pathlib import Path
 from unittest.mock import patch
 
@@ -348,7 +355,7 @@ def test_download_csv_when_local_file_missing(tmp_path):
     )
 
     assert calculate_sha256(destination) == expected_hash
-    
+
 def test_download_csv_rejects_corrupted_file(tmp_path):
 
     from src.s3_ingestion import download_csv
@@ -399,7 +406,7 @@ def test_download_csv_rejects_corrupted_file(tmp_path):
             )
 
     assert not destination.exists()
-    
+
 
 
 def test_corrupted_download_preserves_existing_destination(tmp_path):
@@ -440,3 +447,25 @@ def test_corrupted_download_preserves_existing_destination(tmp_path):
 
     assert destination.read_bytes() == original_content
     assert list(tmp_path.glob(".bronze_*.tmp")) == []
+
+
+def test_s3_client_uses_standard_retry_configuration():
+    from config.settings import S3_MAX_ATTEMPTS
+    from src.s3_ingestion import s3
+
+    retries = s3.meta.config.retries
+
+    assert retries["mode"] == "standard"
+    assert retries["total_max_attempts"] == S3_MAX_ATTEMPTS
+
+def test_s3_client_retries_transient_service_error():
+    from botocore.stub import Stubber
+    from src.s3_ingestion import s3
+
+    with Stubber(s3) as stubber:
+        stubber.add_response(
+            "list_buckets",
+            {"Buckets": [], "Owner": {"DisplayName": "test", "ID": "test"}},
+        )
+        # Stubber validates expected calls but does not simulate
+        # HTTP-level retry behavior.

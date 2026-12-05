@@ -1,7 +1,6 @@
-pandas
-sqlalchemy
-pymysql
-python-dotenv
-pytest
-boto3
+pandas==3.0.6
+SQLAlchemy==2.1.4
+PyMySQL==1.2.3
+python-dotenv==1.2.4
+boto3==1.43.118
 pyarrow==26.0.1

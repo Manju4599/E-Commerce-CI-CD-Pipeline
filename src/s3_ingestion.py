@@ -2,7 +2,8 @@ import logging
 import boto3
 from pathlib import Path
 from botocore.exceptions import ClientError
-
+from botocore.config import Config
+from config.settings import S3_MAX_ATTEMPTS
 from config.settings import (
     PROJECT_ROOT,
     RAW_DIR,
@@ -28,6 +29,12 @@ s3 = boto3.client(
     aws_access_key_id=AWS_ACCESS_KEY_ID,
     aws_secret_access_key=AWS_SECRET_ACCESS_KEY,
     region_name=AWS_DEFAULT_REGION,
+    config=Config(
+        retries={
+            "mode": "standard",
+            "total_max_attempts": S3_MAX_ATTEMPTS,
+        }
+    ),
 )
 
 
