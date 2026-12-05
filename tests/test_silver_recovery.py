@@ -1,4 +1,3 @@
-
 from pathlib import Path
 from unittest.mock import patch
 
@@ -35,8 +34,8 @@ def test_recovery_with_no_pending_batches():
             return_value=False,
         ),
         patch(
-            "src.silver_recovery.read_silver_manifest",
-            return_value=None,
+            "src.silver_recovery.read_silver_manifest_with_etag",
+            return_value=(None,None)
         ),
         patch(
             "src.silver_recovery.get_pending_silver_batches",
@@ -141,8 +140,8 @@ def test_recovery_processes_batches_and_publishes_once(tmp_path):
             return_value=False,
         ),
         patch(
-            "src.silver_recovery.read_silver_manifest",
-            return_value=None,
+            "src.silver_recovery.read_silver_manifest_with_etag",
+            return_value=(None,None)
         ),
         patch(
             "src.silver_recovery.get_pending_silver_batches",
@@ -209,8 +208,8 @@ def test_missing_bronze_batch_does_not_publish_silver(tmp_path):
             return_value=False,
         ),
         patch(
-            "src.silver_recovery.read_silver_manifest",
-            return_value=None,
+            "src.silver_recovery.read_silver_manifest_with_etag",
+            return_value=(None,None)
         ),
         patch(
             "src.silver_recovery.get_pending_silver_batches",
@@ -311,8 +310,8 @@ def test_silver_publish_failure_keeps_batches_pending(tmp_path):
             return_value=False,
         ),
         patch(
-            "src.silver_recovery.read_silver_manifest",
-            return_value=None,
+            "src.silver_recovery.read_silver_manifest_with_etag",
+            return_value=(None,None)
         ),
         patch(
             "src.silver_recovery.download_csv",
@@ -417,8 +416,8 @@ def test_missing_local_bronze_batch_is_downloaded(tmp_path):
             return_value=False,
         ),
         patch(
-            "src.silver_recovery.read_silver_manifest",
-            return_value=None,
+            "src.silver_recovery.read_silver_manifest_with_etag",
+            return_value=(None,None)
         ),
         patch(
             "src.silver_recovery.get_pending_silver_batches",
@@ -615,8 +614,8 @@ def test_failed_silver_publication_preserves_persistent_pending_batch(
             return_value=False,
         ),
         patch(
-            "src.silver_recovery.read_silver_manifest",
-            return_value=None,
+            "src.silver_recovery.read_silver_manifest_with_etag",
+            return_value=(None,None)
         ),
         patch(
             "src.silver_recovery.download_csv",
