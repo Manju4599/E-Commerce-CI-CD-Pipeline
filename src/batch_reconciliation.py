@@ -6,14 +6,16 @@ from src.silver_manifest import read_silver_manifest
 from src.silver_versioning import verify_silver_artifact
 from src.silver_recovery_decision import SilverArtifactIntegrityError
 
-
 class BatchStateIntegrityError(Exception):
     """Raised when batch ledger and Silver manifest are inconsistent."""
 
+_MANIFEST_NOT_PROVIDED = object()
 
 def reconcile_batch_state(
     state_file: Path | None = None,
     manifest_key: str = "silver/orders/manifest.json",
+    manifest=_MANIFEST_NOT_PROVIDED,
+    artifact_already_verified=False,
 ):
     state = load_batch_state(state_file)
 
@@ -26,7 +28,8 @@ def reconcile_batch_state(
     if not completed_batches:
         return True
 
-    manifest = read_silver_manifest(manifest_key)
+    if manifest is _MANIFEST_NOT_PROVIDED:
+        manifest = read_silver_manifest(manifest_key)
 
     if manifest is None:
         raise BatchStateIntegrityError(
@@ -47,9 +50,10 @@ def reconcile_batch_state(
                 "in the ledger but is missing from the manifest."
             )
 
-    if not verify_silver_artifact(manifest):
-        raise SilverArtifactIntegrityError(
-            "Committed Silver artifact is missing or corrupted."
-        )
+    if not artifact_already_verified:
+        if not verify_silver_artifact(manifest):
+            raise SilverArtifactIntegrityError(
+                "Committed Silver artifact is missing or corrupted."
+            )
 
     return True

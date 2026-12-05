@@ -501,8 +501,8 @@ def test_recovery_repairs_ledger_after_manifest_commit():
             return_value=True,
         ),
         patch(
-            "src.silver_recovery.read_silver_manifest",
-            return_value=committed_manifest,
+            "src.silver_recovery.read_silver_manifest_with_etag",
+            return_value=(committed_manifest,'"test-etag"')
         ),
         patch(
             "src.silver_recovery.get_pending_silver_batches",
@@ -699,12 +699,8 @@ def test_recovery_repairs_persistent_ledger_after_manifest_commit(
             return_value=True,
         ) as mock_restore,
         patch(
-            "src.silver_recovery.read_silver_manifest",
-            return_value=committed_manifest,
-        ),
-        patch(
-            "src.silver_recovery.verify_silver_artifact",
-            return_value=True,
+            "src.silver_recovery.read_silver_manifest_with_etag",
+            return_value=(committed_manifest,'"test-etag"')
         ),
         patch(
             "src.silver_recovery.get_pending_silver_batches",
@@ -715,14 +711,6 @@ def test_recovery_repairs_persistent_ledger_after_manifest_commit(
         patch(
             "src.silver_recovery.publish_versioned_silver",
         ) as mock_publish,
-        patch(
-            "src.batch_reconciliation.read_silver_manifest",
-            return_value=committed_manifest,
-        ),
-        patch(
-            "src.batch_reconciliation.verify_silver_artifact",
-            return_value=True,
-        ),
     ):
         from src.batch_state import get_pending_silver_batches
 

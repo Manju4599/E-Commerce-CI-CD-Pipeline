@@ -24,6 +24,7 @@ from src.silver_versioning import (
 from src.silver_manifest import (
     MANIFEST_KEY,
     read_silver_manifest,
+    read_silver_manifest_with_etag,
 )
 
 from src.silver_recovery_decision import (
@@ -33,6 +34,7 @@ from src.silver_recovery_decision import (
 
 from src.batch_reconciliation import reconcile_batch_state
 
+_MANIFEST_NOT_PROVIDED = object()
 
 logger = logging.getLogger(__name__)
 
@@ -79,26 +81,24 @@ def recover_pending_silver_batches(
     if manifest_key is None:
         manifest_key = MANIFEST_KEY
     
+    # Step 1: Read one manifest snapshot.
+    manifest, _ = read_silver_manifest_with_etag(manifest_key)
+
+    # Step 2: Verify and restore that exact snapshot.
+    restored = restore_committed_silver(
+        processed_dir=processed_dir,
+        manifest_key=manifest_key,
+        manifest=manifest,
+    )
+
+    # Step 3: Reconcile against the same verified snapshot.
     reconcile_batch_state(
         state_file=state_file,
         manifest_key=manifest_key,
+        manifest=manifest,
+        artifact_already_verified=restored,
     )
     
-    # Step 1: Restore the committed Silver dataset.
-    if custom_config:
-        restored = restore_committed_silver(
-            processed_dir=processed_dir,
-            manifest_key=manifest_key,
-        )
-    else:
-        restored = restore_committed_silver()
-
-    # Step 2: Read the current manifest.
-    if custom_config:
-        manifest = read_silver_manifest(manifest_key)
-    else:
-        manifest = read_silver_manifest()
-
     # Step 3: Retrieve pending batches from the correct ledger.
     if state_file is not None:
         pending_batches = get_pending_silver_batches(state_file)
@@ -230,20 +230,17 @@ def recover_pending_silver_batches(
     return batches_to_complete
 
 
+
 def restore_committed_silver(
     processed_dir=None,
     manifest_key=None,
+    manifest=_MANIFEST_NOT_PROVIDED,
 ):
     """
     Restore the latest committed Silver artifact from S3.
 
     Only the specified local directory is modified.
     """
-
-    custom_config = (
-        processed_dir is not None
-        or manifest_key is not None
-    )
 
     if processed_dir is None:
         processed_dir = (
@@ -256,10 +253,9 @@ def restore_committed_silver(
     processed_dir = Path(processed_dir)
     local_file = processed_dir / "orders_clean.csv"
 
-    if custom_config:
+    # Read only when the caller did not provide a snapshot.
+    if manifest is _MANIFEST_NOT_PROVIDED:
         manifest = read_silver_manifest(manifest_key)
-    else:
-        manifest = read_silver_manifest()
 
     if manifest is None:
 
