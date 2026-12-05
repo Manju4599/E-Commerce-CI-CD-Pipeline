@@ -13,7 +13,12 @@ RUN pip install --no-cache-dir --upgrade pip \
 
 COPY config/ ./config/
 COPY src/ ./src/
-COPY run_integration_test.py .
+
+# Create a non-root application user
+RUN useradd --create-home --shell /bin/bash appuser \
+    && mkdir -p /app/data /app/logs \
+    && chown -R appuser:appuser /app
+
+USER appuser
 
 CMD ["python", "-m", "src.pipeline"]
-
