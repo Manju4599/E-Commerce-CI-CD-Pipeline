@@ -13,18 +13,11 @@ __pycache__/
 # Logs
 logs/
 
-# Generated pipeline data
-data/raw/
-data/processed/
-data/state/
-data/integration_tests_v2/state/
-data/integration_tests_v2/processed/
-data/integration_tests_v2/raw/
-data/integration_tests_v3/
+# Generated pipeline data and integration-test artifacts
+/data/
 
 # Temporary verification files
 persistence-check.txt
 
-#AWS CREDENTIALS
+# AWS credentials
 aws_login.txt
-data/integration_tests_v4/

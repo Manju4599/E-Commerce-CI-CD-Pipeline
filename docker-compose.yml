@@ -13,4 +13,8 @@ services:
     volumes:
       - ./data:/app/data
       - ./logs:/app/logs
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     restart: "no"

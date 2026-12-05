@@ -1,13 +1,37 @@
-
+import contextvars
 import logging
 import logging.config
+import uuid
+
+from contextlib import contextmanager
 from pathlib import Path
 
 from config.settings import PROJECT_ROOT
 
-
 LOG_DIR = PROJECT_ROOT / "logs"
 LOG_FILE = LOG_DIR / "pipeline.log"
+
+run_id_var = contextvars.ContextVar("run_id", default="system")
+
+
+class RunIdFilter(logging.Filter):
+    def filter(self, record):
+        record.run_id = run_id_var.get()
+        return True
+
+
+@contextmanager
+def pipeline_run_context():
+    run_id = uuid.uuid4().hex[:12]
+    token = run_id_var.set(run_id)
+
+    try:
+        logging.getLogger(__name__).info(
+            "Pipeline execution context initialized"
+        )
+        yield run_id
+    finally:
+        run_id_var.reset(token)
 
 
 def configure_logging():
@@ -22,7 +46,7 @@ def configure_logging():
             "standard": {
                 "format": (
                     "%(asctime)s | %(levelname)s | "
-                    "%(name)s | %(message)s"
+                    "run_id=%(run_id)s | %(name)s | %(message)s"
                 ),
             },
         },
@@ -31,6 +55,7 @@ def configure_logging():
                 "class": "logging.StreamHandler",
                 "level": "INFO",
                 "formatter": "standard",
+                "filters":["run_id"],
             },
             "file": {
                 "class": "logging.handlers.RotatingFileHandler",
@@ -40,6 +65,12 @@ def configure_logging():
                 "maxBytes": 5 * 1024 * 1024,
                 "backupCount": 3,
                 "encoding": "utf-8",
+                "filters":["run_id"],
+            },
+        },
+        "filters": {
+            "run_id": {
+                "()": RunIdFilter,
             },
         },
         "root": {
