@@ -15,7 +15,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 engine = create_db_engine(pool_pre_ping=True)
 
-TABLES = ["customers", "orders", "product", "order_items"]
+TABLES = ("customers", "orders", "product", "order_items")
 
 
 def extract_tables():
@@ -24,8 +24,8 @@ def extract_tables():
 
     with engine.connect() as connection:
         for table in TABLES:
-            # Table names come from our fixed allowlist above.
-            query = text(f"SELECT * FROM `{table}`")
+            # Safe identifier interpolation: table is selected only from the fixed TABLES allowlist.
+            query = text(f"SELECT * FROM `{table}`")  # nosec B608
             df = pd.read_sql_query(query, connection)
 
             output_file = output_dir / f"{table}.csv"
