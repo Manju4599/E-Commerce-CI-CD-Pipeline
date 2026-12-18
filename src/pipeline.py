@@ -6,8 +6,11 @@ from src.logging_config import (
 )
 from src.extract import extract_tables
 from src.transform import run_transformation
-from src.s3_ingestion import upload_bronze_files, upload_silver_orders
-
+from src.s3_ingestion import (
+    upload_bronze_files,
+    upload_silver_snapshot,
+)
+from src.load_gold import run_gold_pipeline
 
 logger = logging.getLogger(__name__)
 
@@ -28,8 +31,15 @@ def main():
             run_transformation()
             logger.info("Transformation and validation completed")
 
-            upload_silver_orders()
-            logger.info("Silver ingestion completed")
+            upload_silver_snapshot()
+            logger.info("Silver snapshot ingestion completed")
+
+            gold_result = run_gold_pipeline()
+
+            logger.info(
+                "Gold warehouse loading completed. Reconciliation status: %s",
+                gold_result["status"],
+            )
 
             logger.info("Pipeline completed successfully")
 

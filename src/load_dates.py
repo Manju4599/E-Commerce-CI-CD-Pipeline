@@ -1,70 +1,86 @@
+
 import logging
+
 import pandas as pd
 from sqlalchemy import text
-
-from config.settings import DB_NAME, WAREHOUSE_DB_NAME
-from src.database import create_db_engine
 
 logger = logging.getLogger(__name__)
 
 
-def make_engine(database):
-    return create_db_engine(database)
+def load_dates(orders_df, warehouse_engine):
+    if orders_df.empty:
+        logger.info("No orders found. Date dimension unchanged.")
+        return
 
+    order_dates = pd.to_datetime(orders_df["order_date"])
 
-source_engine = make_engine(DB_NAME)
-warehouse_engine = make_engine(WAREHOUSE_DB_NAME)
+    start_date = order_dates.min()
+    end_date = order_dates.max()
 
+    # Generate every calendar date between the boundaries.
+    dates = pd.DataFrame({
+        "full_date": pd.date_range(
+            start=start_date,
+            end=end_date,
+            freq="D",
+        )
+    })
 
-def load_dates():
-    orders = pd.read_sql(
-        "SELECT DISTINCT order_date FROM orders",
-        source_engine,
+    # Derive date attributes.
+    dates["date_key"] = (
+        dates["full_date"].dt.strftime("%Y%m%d").astype(int)
     )
-
-    orders["order_date"] = pd.to_datetime(orders["order_date"])
-    dates = orders.drop_duplicates("order_date").copy()
-
-    dates["date_key"] = dates["order_date"].dt.strftime("%Y%m%d").astype(int)
-    dates["day_number"] = dates["order_date"].dt.day
-    dates["month_number"] = dates["order_date"].dt.month
-    dates["month_name"] = dates["order_date"].dt.strftime("%B")
-    dates["quarter_number"] = dates["order_date"].dt.quarter
-    dates["year_number"] = dates["order_date"].dt.year
+    dates["day_number"] = dates["full_date"].dt.day
+    dates["day_name"] = dates["full_date"].dt.strftime("%A")
+    dates["month_number"] = dates["full_date"].dt.month
+    dates["month_name"] = dates["full_date"].dt.strftime("%B")
+    dates["quarter_number"] = dates["full_date"].dt.quarter
+    dates["year_number"] = dates["full_date"].dt.year
+    dates["is_weekend"] = (
+        dates["full_date"].dt.dayofweek >= 5
+    )
 
     sql = text("""
         INSERT INTO dim_date (
-            date_key, full_date, day_number, month_number,
-            month_name, quarter_number, year_number
+            date_key,
+            full_date,
+            day_number,
+            day_name,
+            month_number,
+            month_name,
+            quarter_number,
+            year_number,
+            is_weekend
         )
         VALUES (
-            :date_key, :full_date, :day_number, :month_number,
-            :month_name, :quarter_number, :year_number
+            :date_key,
+            :full_date,
+            :day_number,
+            :day_name,
+            :month_number,
+            :month_name,
+            :quarter_number,
+            :year_number,
+            :is_weekend
         )
         ON DUPLICATE KEY UPDATE
+            day_number = VALUES(day_number),
+            day_name = VALUES(day_name),
+            month_number = VALUES(month_number),
             month_name = VALUES(month_name),
             quarter_number = VALUES(quarter_number),
-            year_number = VALUES(year_number)
+            year_number = VALUES(year_number),
+            is_weekend = VALUES(is_weekend)
     """)
 
+    records = dates.to_dict("records")
+
     with warehouse_engine.begin() as connection:
-        for row in dates.to_dict("records"):
-            row["full_date"] = row.pop("order_date").date()
-            connection.execute(sql, row)
+        connection.execute(sql, records)
 
     logger.info(
-        "Date dimension loaded: %d distinct dates",
-        len(dates),
+        "Date dimension loaded: %d calendar dates (%s to %s)",
+        len(records),
+        start_date,
+        end_date,
     )
-
-
-if __name__ == "__main__":
-    from src.logging_config import configure_logging
-
-    configure_logging()
-
-    try:
-        load_dates()
-    finally:
-        source_engine.dispose()
-        warehouse_engine.dispose()

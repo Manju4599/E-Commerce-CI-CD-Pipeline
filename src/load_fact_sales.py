@@ -1,61 +1,46 @@
-from pathlib import Path
+
+import logging
 
 import pandas as pd
 from sqlalchemy import text
 
-from config.settings import DB_NAME, WAREHOUSE_DB_NAME
-from src.database import create_db_engine
-
-import logging
-
 logger = logging.getLogger(__name__)
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
-def make_engine(database):
-    return create_db_engine(database)
+def load_fact_sales(orders_df, order_items_df, warehouse_engine):
 
+    # An item cannot exist without its parent order.
+    if orders_df.empty and not order_items_df.empty:
+        raise ValueError(
+            "Order items exist, but no orders were provided."
+        )
 
-source_engine = make_engine(DB_NAME)
-warehouse_engine = make_engine(WAREHOUSE_DB_NAME)
+    # A valid empty snapshot must also clear existing Gold facts.
+    if orders_df.empty:
+        with warehouse_engine.begin() as connection:
+            connection.execute(
+                text("DELETE FROM fact_order_items")
+            )
+            connection.execute(
+                text("DELETE FROM fact_orders")
+            )
 
-
-def load_fact_sales():
-    # 1. Extract order-line data from the source database.
-    source_query = text("""
-        SELECT
-            oi.order_item_id AS source_order_item_id,
-            o.order_id AS source_order_id,
-            o.customer_id AS source_customer_id,
-            oi.product_id AS source_product_id,
-            o.order_date,
-            oi.quantity,
-            oi.unit_price
-        FROM orders o
-        JOIN order_items oi
-            ON o.order_id = oi.order_id
-        ORDER BY o.order_id, oi.order_item_id
-    """)
-
-    sales = pd.read_sql_query(source_query, source_engine)
-
-    if sales.empty:
-        logger.info("No order items found. Nothing to load.")
+        logger.info("Empty snapshot loaded. Gold fact tables cleared.")
         return
 
-    # 2. Retrieve the warehouse surrogate-key mappings.
+    # 1. Retrieve Gold dimension surrogate keys.
     customers = pd.read_sql_query(
         text("""
-            SELECT customer_key, source_customer_id
-            FROM dim_customer
+            SELECT customer_key, customer_id
+            FROM dim_customers
         """),
         warehouse_engine,
     )
 
     products = pd.read_sql_query(
         text("""
-            SELECT product_key, source_product_id
-            FROM dim_product
+            SELECT product_key, product_id
+            FROM dim_products
         """),
         warehouse_engine,
     )
@@ -68,25 +53,21 @@ def load_fact_sales():
         warehouse_engine,
     )
 
-    # 3. Map source IDs to warehouse keys.
-    sales["order_date"] = pd.to_datetime(sales["order_date"])
+    # 2. Map orders to customer and date dimensions.
+    orders = orders_df.copy()
+    order_items = order_items_df.copy()
+
+    orders["order_date"] = pd.to_datetime(orders["order_date"])
     dates["full_date"] = pd.to_datetime(dates["full_date"])
 
-    sales = sales.merge(
+    orders = orders.merge(
         customers,
-        on="source_customer_id",
+        on="customer_id",
         how="left",
         validate="many_to_one",
     )
 
-    sales = sales.merge(
-        products,
-        on="source_product_id",
-        how="left",
-        validate="many_to_one",
-    )
-
-    sales = sales.merge(
+    orders = orders.merge(
         dates,
         left_on="order_date",
         right_on="full_date",
@@ -94,70 +75,147 @@ def load_fact_sales():
         validate="many_to_one",
     )
 
-    required_keys = ["customer_key", "product_key", "date_key"]
-
-    if sales[required_keys].isna().any().any():
+    if orders[["customer_key", "date_key"]].isna().any().any():
         raise ValueError(
-            "Missing warehouse dimension keys. "
-            "Load or correct the dimensions before loading sales."
+            "Missing customer or date dimension keys. "
+            "Load dimensions before loading facts."
         )
 
-    # 4. Prepare records for insertion.
-    records = sales[
+    # 3. Prepare order-level fact records.
+    order_records = orders[
         [
-            "source_order_id",
-            "source_order_item_id",
+            "order_id",
             "customer_key",
-            "product_key",
             "date_key",
-            "quantity",
-            "unit_price",
+            "amount",
         ]
-    ].to_dict("records")
+    ].rename(
+        columns={"amount": "order_amount"}
+    ).to_dict("records")
 
-    # 5. Insert or update existing source order lines.
-    insert_sql = text("""
-        INSERT INTO fact_sales (
-            source_order_id,
-            source_order_item_id,
+    # 4. Map order items to product, customer and date dimensions.
+    if not order_items.empty:
+
+        order_items = order_items.merge(
+            orders[
+                ["order_id", "customer_key", "date_key"]
+            ],
+            on="order_id",
+            how="left",
+            validate="many_to_one",
+        )
+
+        order_items = order_items.merge(
+            products,
+            on="product_id",
+            how="left",
+            validate="many_to_one",
+        )
+
+        required_keys = [
+            "customer_key",
+            "date_key",
+            "product_key",
+        ]
+
+        if order_items[required_keys].isna().any().any():
+            raise ValueError(
+                "Missing dimension keys for order items. "
+                "Check customer, product and date dimensions."
+            )
+
+        order_items["line_revenue"] = (
+            order_items["quantity"] * order_items["unit_price"]
+        )
+
+        item_records = order_items[
+            [
+                "order_item_id",
+                "order_id",
+                "customer_key",
+                "product_key",
+                "date_key",
+                "quantity",
+                "unit_price",
+                "line_revenue",
+            ]
+        ].to_dict("records")
+
+    else:
+        item_records = []
+
+    # 5. Define order-level fact upsert.
+    order_sql = text("""
+        INSERT INTO fact_orders (
+            order_id,
+            customer_key,
+            date_key,
+            order_amount
+        )
+        VALUES (
+            :order_id,
+            :customer_key,
+            :date_key,
+            :order_amount
+        )
+        ON DUPLICATE KEY UPDATE
+            customer_key = VALUES(customer_key),
+            date_key = VALUES(date_key),
+            order_amount = VALUES(order_amount)
+    """)
+
+    # 6. Define order-item fact upsert.
+    item_sql = text("""
+        INSERT INTO fact_order_items (
+            order_item_id,
+            order_id,
             customer_key,
             product_key,
             date_key,
             quantity,
-            unit_price
+            unit_price,
+            line_revenue
         )
         VALUES (
-            :source_order_id,
-            :source_order_item_id,
+            :order_item_id,
+            :order_id,
             :customer_key,
             :product_key,
             :date_key,
             :quantity,
-            :unit_price
+            :unit_price,
+            :line_revenue
         )
         ON DUPLICATE KEY UPDATE
+            order_id = VALUES(order_id),
             customer_key = VALUES(customer_key),
             product_key = VALUES(product_key),
             date_key = VALUES(date_key),
             quantity = VALUES(quantity),
-            unit_price = VALUES(unit_price)
+            unit_price = VALUES(unit_price),
+            line_revenue = VALUES(line_revenue)
     """)
 
+    # 7. Synchronize the complete snapshot atomically.
     with warehouse_engine.begin() as connection:
-        connection.execute(insert_sql, records)
+
+        # Delete child records before parent records.
+        connection.execute(
+            text("DELETE FROM fact_order_items")
+        )
+
+        connection.execute(
+            text("DELETE FROM fact_orders")
+        )
+
+        # Insert the new snapshot.
+        connection.execute(order_sql, order_records)
+
+        if item_records:
+            connection.execute(item_sql, item_records)
 
     logger.info(
-        "Fact sales load completed: %d source order lines",
-        len(records),
+        "Fact synchronization completed: %d orders, %d order items",
+        len(order_records),
+        len(item_records),
     )
-
-if __name__ == "__main__":
-    from src.logging_config import configure_logging
-
-    configure_logging()
-
-    try:
-        load_fact_sales()
-    finally:
-        source_engine.dispose()
-        warehouse_engine.dispose()

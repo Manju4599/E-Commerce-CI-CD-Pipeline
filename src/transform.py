@@ -1,10 +1,9 @@
-
 import logging
 import tempfile
 from pathlib import Path
-
+import numpy as np
 import pandas as pd
-
+from src.silver_snapshot import publish_silver_snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -14,6 +13,7 @@ PROCESSED_DIR = PROJECT_ROOT / "data" / "processed"
 
 
 def validate_orders(df):
+    df = df.copy()
     required_columns = {
         "order_id", "customer_id", "order_date", "amount"
     }
@@ -59,6 +59,149 @@ def validate_customer_references(orders, customers):
         )
 
     logger.info("Customer reference validation passed")
+
+
+def validate_customers(df):
+    df = df.copy()
+    required_columns = {
+        "customer_id", "name", "city", "age"
+    }
+
+    missing_columns = required_columns - set(df.columns)
+    if missing_columns:
+        raise ValueError(
+            f"Customer columns missing: {missing_columns}"
+        )
+
+    if df["customer_id"].isna().any():
+        raise ValueError("Found missing customer IDs")
+
+    if df["customer_id"].duplicated().any():
+        raise ValueError("Found duplicate customer IDs")
+
+    if df[["name", "city", "age"]].isna().any().any():
+        raise ValueError("Found missing customer details")
+
+    df["age"] = pd.to_numeric(df["age"], errors="raise")
+
+    if (df["age"] < 0).any():
+        raise ValueError("Found negative customer ages")
+
+    logger.info("Customer validation passed: %d rows", len(df))
+    return df
+
+
+def validate_products(df):
+    df = df.copy()
+    required_columns = {
+        "product_id", "product_name", "price", "stock"
+    }
+
+    missing_columns = required_columns - set(df.columns)
+    if missing_columns:
+        raise ValueError(
+            f"Product columns missing: {missing_columns}"
+        )
+
+    if df["product_id"].isna().any():
+        raise ValueError("Found missing product IDs")
+
+    if df["product_id"].duplicated().any():
+        raise ValueError("Found duplicate product IDs")
+
+    if df[["product_name", "price", "stock"]].isna().any().any():
+        raise ValueError("Found missing product details")
+
+    df["price"] = pd.to_numeric(df["price"], errors="raise")
+    df["stock"] = pd.to_numeric(df["stock"], errors="raise")
+
+    if (df["price"] <= 0).any():
+        raise ValueError("Found non-positive product prices")
+
+    if (df["stock"] < 0).any():
+        raise ValueError("Found negative product stock")
+
+    logger.info("Product validation passed: %d rows", len(df))
+    return df
+
+
+def validate_order_items(df):
+    df = df.copy()
+    required_columns = {
+        "order_item_id",
+        "order_id",
+        "product_id",
+        "quantity",
+        "unit_price",
+    }
+
+    missing_columns = required_columns - set(df.columns)
+    if missing_columns:
+        raise ValueError(
+            f"Order-item columns missing: {missing_columns}"
+        )
+
+    if df["order_item_id"].isna().any():
+        raise ValueError("Found missing order-item IDs")
+
+    if df["order_item_id"].duplicated().any():
+        raise ValueError("Found duplicate order-item IDs")
+
+    if df[["order_id", "product_id", "quantity", "unit_price"]].isna().any().any():
+        raise ValueError("Found missing order-item details")
+
+    df["quantity"] = pd.to_numeric(df["quantity"], errors="raise")
+    df["unit_price"] = pd.to_numeric(
+        df["unit_price"],
+        errors="raise",
+    )
+
+    numeric_columns = ["quantity", "unit_price"]
+
+    for column in numeric_columns:
+        if not np.isfinite(df[column]).all():
+            raise ValueError(
+                f"Found non-finite values in order-item column: {column}"
+            )
+
+    if (df["quantity"] % 1 != 0).any():
+        raise ValueError("Found fractional item quantities")
+
+    if (df["quantity"] <= 0).any():
+        raise ValueError("Found non-positive item quantities")
+
+    if (df["unit_price"] <= 0).any():
+        raise ValueError("Found non-positive item prices")
+
+    logger.info("Order-item validation passed: %d rows", len(df))
+    return df
+
+
+def validate_order_item_references(order_items, orders, products):
+    valid_order_ids = set(orders["order_id"])
+    valid_product_ids = set(products["product_id"])
+
+    invalid_orders = order_items[
+        ~order_items["order_id"].isin(valid_order_ids)
+    ]
+
+    invalid_products = order_items[
+        ~order_items["product_id"].isin(valid_product_ids)
+    ]
+
+    if not invalid_orders.empty:
+        raise ValueError(
+            f"Found {len(invalid_orders)} order items "
+            "referencing nonexistent orders"
+        )
+
+    if not invalid_products.empty:
+        raise ValueError(
+            f"Found {len(invalid_products)} order items "
+            "referencing nonexistent products"
+        )
+
+    logger.info("Order-item reference validation passed")
 
 
 def load_validated_incremental_batch(
@@ -236,21 +379,60 @@ def write_csv_atomically(df, output_path):
             temp_path.unlink()
 
 
+
 def run_transformation():
     PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
 
-    orders = pd.read_csv(RAW_DIR / "orders.csv")
+    # 1. Read all four Bronze datasets.
     customers = pd.read_csv(RAW_DIR / "customers.csv")
+    orders = pd.read_csv(RAW_DIR / "orders.csv")
+    products = pd.read_csv(RAW_DIR / "product.csv")
+    order_items = pd.read_csv(RAW_DIR / "order_items.csv")
 
+    # 2. Validate individual datasets.
+    customers = validate_customers(customers)
     orders = validate_orders(orders)
+    products = validate_products(products)
+    order_items = validate_order_items(order_items)
+
+    # 3. Validate relationships between datasets.
     validate_customer_references(orders, customers)
 
-    output_path = PROCESSED_DIR / "orders_clean.csv"
-    orders.to_csv(output_path, index=False)
+    validate_order_item_references(
+        order_items,
+        orders,
+        products,
+    )
+
+    # 4. Publish validated Silver datasets.
+    silver_outputs = {
+        "customers_clean.csv": customers,
+        "orders_clean.csv": orders,
+        "products_clean.csv": products,
+        "order_items_clean.csv": order_items,
+    }
+
+    for filename, dataframe in silver_outputs.items():
+        output_path = PROCESSED_DIR / filename
+        write_csv_atomically(dataframe, output_path)
+
+        logger.info(
+            "Silver dataset published: %s (%d rows)",
+            filename,
+            len(dataframe),
+        )
+
+    logger.info("Four-dataset Silver transformation completed")
+
+    # 5. Publish all four datasets as one Silver snapshot.
+    snapshot_manifest = publish_silver_snapshot(
+        silver_outputs,
+        PROCESSED_DIR,
+    )
 
     logger.info(
-        "Transformation completed: %d orders",
-        len(orders),
+        "Silver snapshot published successfully: %s",
+        snapshot_manifest["snapshot_id"],
     )
 
 
